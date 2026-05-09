@@ -218,8 +218,8 @@ def save_static_plot(diff_vector: pd.Series, frequency_hz: np.ndarray, output_pn
 	x_vals_mhz = frequency_hz / 1_000_000.0
 
 	plt.figure(figsize=(10, 5))
-	plt.plot(x_vals_mhz, diff_vector.values, linewidth=1.8)
-	plt.title("Differential S11 Magnitude (With Balloon − Without Balloon)")
+	plt.plot(x_vals_mhz, diff_vector.values, linewidth=0.6)
+	plt.title("Differential S11 Magnitude (Without Balloon − With Balloon)")
 	plt.xlabel("Frequency (MHz)")
 	plt.ylabel("Difference in S11_Magnitude")
 	plt.grid(True, alpha=0.3)
@@ -240,15 +240,83 @@ def save_interactive_plot(diff_vector: pd.Series, frequency_hz: np.ndarray, outp
 				mode="lines+markers",
 				name="S11 Difference",
 				marker=dict(size=3),
+				line=dict(width=0.6),
 				hovertemplate="Frequency (MHz): %{x:.6f}<br>Difference: %{y:.6f}<extra></extra>",
 			)
 		]
 	)
 	fig.update_layout(
-		title="Differential S11 Magnitude (With Balloon − Without Balloon)",
+		title="Differential S11 Magnitude (Without Balloon − With Balloon)",
 		xaxis_title="Frequency (MHz)",
 		yaxis_title="Difference in S11_Magnitude",
 		template="plotly_white",
+	)
+	fig.write_html(str(output_html), include_plotlyjs="cdn")
+
+
+def save_combined_static_plot(
+	vector_with: pd.Series,
+	vector_without: pd.Series,
+	frequency_hz: np.ndarray,
+	output_png: Path,
+) -> None:
+	"""Save a static PNG showing With and Without Balloon on the same axes."""
+	x_vals_mhz = frequency_hz / 1_000_000.0
+	min_len = min(len(vector_with), len(vector_without))
+
+	fig, ax = plt.subplots(figsize=(10, 5))
+
+	ax.plot(x_vals_mhz, vector_without.values[:min_len], linewidth=0.6, label="Without Balloon", color="steelblue")
+	ax.plot(x_vals_mhz, vector_with.values[:min_len], linewidth=0.6, label="With Balloon", color="tomato")
+	ax.set_ylabel("S11_Magnitude")
+	ax.set_xlabel("Frequency (MHz)")
+	ax.set_title("S11 Magnitude: With vs Without Balloon")
+	ax.legend()
+	ax.grid(True, alpha=0.3)
+
+	fig.tight_layout()
+	fig.savefig(output_png, dpi=300)
+	plt.close(fig)
+
+
+def save_combined_interactive_plot(
+	vector_with: pd.Series,
+	vector_without: pd.Series,
+	frequency_hz: np.ndarray,
+	output_html: Path,
+) -> None:
+	"""Save an interactive HTML plot with With and Without Balloon traces."""
+	x_vals_mhz = (frequency_hz / 1_000_000.0).tolist()
+	min_len = min(len(vector_with), len(vector_without))
+
+	fig = go.Figure()
+
+	fig.add_trace(go.Scatter(
+		x=x_vals_mhz,
+		y=vector_without.values[:min_len].tolist(),
+		mode="lines+markers",
+		name="Without Balloon",
+		marker=dict(size=3),
+		line=dict(width=0.6, color="steelblue"),
+		hovertemplate="Frequency (MHz): %{x:.6f}<br>Without Balloon: %{y:.6f}<extra></extra>",
+	))
+
+	fig.add_trace(go.Scatter(
+		x=x_vals_mhz,
+		y=vector_with.values[:min_len].tolist(),
+		mode="lines+markers",
+		name="With Balloon",
+		marker=dict(size=3),
+		line=dict(width=0.6, color="tomato"),
+		hovertemplate="Frequency (MHz): %{x:.6f}<br>With Balloon: %{y:.6f}<extra></extra>",
+	))
+
+	fig.update_layout(
+		title="S11 Magnitude: With vs Without Balloon",
+		xaxis_title="Frequency (MHz)",
+		yaxis_title="S11_Magnitude",
+		template="plotly_white",
+		legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
 	)
 	fig.write_html(str(output_html), include_plotlyjs="cdn")
 
@@ -347,7 +415,7 @@ def main() -> None:
 
 	vector_a, freq_a = read_s11_vector(file_a, args.column)
 	vector_b, freq_b = read_s11_vector(file_b, args.column)
-	diff_vector = compute_difference(vector_a, vector_b)
+	diff_vector = compute_difference(vector_b, vector_a)
 
 	if freq_a is not None:
 		min_len = len(diff_vector)
@@ -369,9 +437,16 @@ def main() -> None:
 	save_static_plot(diff_vector, frequency_hz, output_png)
 	save_interactive_plot(diff_vector, frequency_hz, output_html)
 
+	combined_png = args.output_dir / f"{output_prefix}_combined.png"
+	combined_html = args.output_dir / f"{output_prefix}_combined.html"
+	save_combined_static_plot(vector_a, vector_b, frequency_hz, combined_png)
+	save_combined_interactive_plot(vector_a, vector_b, frequency_hz, combined_html)
+
 	print(f"Output prefix: {output_prefix}")
 	print(f"Saved static plot: {output_png.resolve()}")
 	print(f"Saved interactive plot: {output_html.resolve()}")
+	print(f"Saved combined static plot: {combined_png.resolve()}")
+	print(f"Saved combined interactive plot: {combined_html.resolve()}")
 
 
 if __name__ == "__main__":
