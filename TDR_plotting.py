@@ -21,10 +21,11 @@ import pandas as pd
 import plotly.graph_objects as go
 
 
+BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_FREQ_START_HZ = 1_000.0
 DEFAULT_FREQ_STOP_HZ = 5_000_000.0
-DEFAULT_INPUT_DIR = Path("input")
-DEFAULT_OUTPUT_DIR = Path("output")
+DEFAULT_INPUT_DIR = BASE_DIR / "input"
+DEFAULT_OUTPUT_DIR = BASE_DIR / "output"
 
 
 def parse_datetime_from_stem(stem: str) -> datetime | None:
@@ -49,25 +50,25 @@ def discover_latest_input_pair(
 	with_keyword: str,
 	without_keyword: str,
 ) -> tuple[Path, Path]:
-	"""Auto-find latest 'with' and 'without' files from an input directory."""
+	"""Auto-find latest 'with' and 'without' data files from an input directory."""
 	if not input_dir.exists() or not input_dir.is_dir():
 		raise FileNotFoundError(
 			f"Input folder not found: {input_dir.resolve()}. "
 			"Create it and add your Excel files, or pass --file-a and --file-b directly."
 		)
 
-	excel_files: list[Path] = []
-	for pattern in ("*.xlsx", "*.xls", "*.xlsm"):
-		excel_files.extend(input_dir.glob(pattern))
+	data_files: list[Path] = []
+	for pattern in ("*.xlsx", "*.xls", "*.xlsm", "*.csv"):
+		data_files.extend(input_dir.rglob(pattern))
 
-	if not excel_files:
+	if not data_files:
 		raise FileNotFoundError(
-			f"No Excel files found in {input_dir.resolve()}. "
+			f"No data files (.xlsx/.xls/.xlsm/.csv) found in {input_dir.resolve()}. "
 			"Add files there, or pass --file-a and --file-b directly."
 		)
 
-	with_matches = [f for f in excel_files if with_keyword.lower() in f.stem.lower()]
-	without_matches = [f for f in excel_files if without_keyword.lower() in f.stem.lower()]
+	with_matches = [f for f in data_files if with_keyword.lower() in f.stem.lower()]
+	without_matches = [f for f in data_files if without_keyword.lower() in f.stem.lower()]
 
 	if not with_matches or not without_matches:
 		raise ValueError(
@@ -147,12 +148,23 @@ def derive_output_prefix(file_a: Path, file_b: Path) -> str:
 	return _sanitize_for_filename("_".join(parts))
 
 
-def read_s11_vector(excel_path: Path, column_name: str) -> pd.Series:
-	"""Read a single column from an Excel file and return it as a numeric vector."""
+def read_s11_vector(
+	excel_path: Path, column_name: str
+) -> tuple[pd.Series, pd.Series | None]:
+	"""Read signal column and optional Freq_MHz column from an Excel/CSV file."""
 	if not excel_path.exists():
 		raise FileNotFoundError(f"File not found: {excel_path}")
 
-	df = pd.read_excel(excel_path)
+	suffix = excel_path.suffix.lower()
+	if suffix in {".xlsx", ".xls", ".xlsm"}:
+		df = pd.read_excel(excel_path)
+	elif suffix == ".csv":
+		df = pd.read_csv(excel_path)
+	else:
+		raise ValueError(
+			f"Unsupported file type '{excel_path.suffix}' for {excel_path}. "
+			"Supported: .xlsx, .xls, .xlsm, .csv"
+		)
 
 	if column_name not in df.columns:
 		available = ", ".join(map(str, df.columns))
@@ -165,7 +177,11 @@ def read_s11_vector(excel_path: Path, column_name: str) -> pd.Series:
 	if series.empty:
 		raise ValueError(f"Column '{column_name}' in {excel_path} has no numeric values.")
 
-	return series
+	freq_series: pd.Series | None = None
+	if "Freq_MHz" in df.columns:
+		freq_series = pd.to_numeric(df["Freq_MHz"], errors="coerce").dropna().reset_index(drop=True)
+
+	return series, freq_series
 
 
 def compute_difference(series_a: pd.Series, series_b: pd.Series) -> pd.Series:
@@ -203,7 +219,7 @@ def save_static_plot(diff_vector: pd.Series, frequency_hz: np.ndarray, output_pn
 
 	plt.figure(figsize=(10, 5))
 	plt.plot(x_vals_mhz, diff_vector.values, linewidth=1.8)
-	plt.title("Differential S11 Magnitude (File A - File B)")
+	plt.title("Differential S11 Magnitude (With Balloon − Without Balloon)")
 	plt.xlabel("Frequency (MHz)")
 	plt.ylabel("Difference in S11_Magnitude")
 	plt.grid(True, alpha=0.3)
@@ -223,12 +239,13 @@ def save_interactive_plot(diff_vector: pd.Series, frequency_hz: np.ndarray, outp
 				y=diff_vector.values,
 				mode="lines+markers",
 				name="S11 Difference",
+				marker=dict(size=3),
 				hovertemplate="Frequency (MHz): %{x:.6f}<br>Difference: %{y:.6f}<extra></extra>",
 			)
 		]
 	)
 	fig.update_layout(
-		title="Differential S11 Magnitude (File A - File B)",
+		title="Differential S11 Magnitude (With Balloon − Without Balloon)",
 		xaxis_title="Frequency (MHz)",
 		yaxis_title="Difference in S11_Magnitude",
 		template="plotly_white",
@@ -274,7 +291,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
 	)
 	parser.add_argument(
 		"--without-keyword",
-		default="no_balloon",
+		default="without_balloon",
 		help="Keyword used to identify the 'without condition' file in auto-discovery mode",
 	)
 	parser.add_argument(
@@ -328,14 +345,21 @@ def main() -> None:
 		print(f"Auto-selected file A: {file_a.resolve()}")
 		print(f"Auto-selected file B: {file_b.resolve()}")
 
-	vector_a = read_s11_vector(file_a, args.column)
-	vector_b = read_s11_vector(file_b, args.column)
+	vector_a, freq_a = read_s11_vector(file_a, args.column)
+	vector_b, freq_b = read_s11_vector(file_b, args.column)
 	diff_vector = compute_difference(vector_a, vector_b)
-	frequency_hz = build_frequency_vector(
-		n_points=len(diff_vector),
-		start_hz=args.freq_start_hz,
-		stop_hz=args.freq_stop_hz,
-	)
+
+	if freq_a is not None:
+		min_len = len(diff_vector)
+		frequency_hz = (freq_a.iloc[:min_len] * 1_000_000.0).to_numpy()
+		print("Using Freq_MHz column from input file as x-axis.")
+	else:
+		frequency_hz = build_frequency_vector(
+			n_points=len(diff_vector),
+			start_hz=args.freq_start_hz,
+			stop_hz=args.freq_stop_hz,
+		)
+		print("No Freq_MHz column found; using synthetic frequency vector.")
 	output_prefix = args.output_prefix or derive_output_prefix(file_a, file_b)
 	args.output_dir.mkdir(parents=True, exist_ok=True)
 
