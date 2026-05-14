@@ -50,7 +50,7 @@ def discover_latest_input_pair(
 	with_keyword: str,
 	without_keyword: str,
 ) -> tuple[Path, Path]:
-	"""Auto-find latest 'with' and 'without' data files from an input directory."""
+	"""Auto-find latest gel and coin balloon data files from an input directory."""
 	if not input_dir.exists() or not input_dir.is_dir():
 		raise FileNotFoundError(
 			f"Input folder not found: {input_dir.resolve()}. "
@@ -67,8 +67,24 @@ def discover_latest_input_pair(
 			"Add files there, or pass --file-a and --file-b directly."
 		)
 
-	with_matches = [f for f in data_files if with_keyword.lower() in f.stem.lower()]
-	without_matches = [f for f in data_files if without_keyword.lower() in f.stem.lower()]
+	def _matches_keyword(files: list[Path], keyword: str) -> list[Path]:
+		keyword = keyword.lower()
+		return [f for f in files if keyword in f.stem.lower()]
+
+	with_matches = _matches_keyword(data_files, with_keyword)
+	without_matches = _matches_keyword(data_files, without_keyword)
+
+	if not with_matches and with_keyword.lower() == "gel_balloon":
+		with_matches = _matches_keyword(data_files, "large_balloon")
+		if not with_matches:
+			with_matches = _matches_keyword(data_files, "without_balloon")
+		if not with_matches:
+			with_matches = _matches_keyword(data_files, "no_balloon")
+
+	if not without_matches and without_keyword.lower() == "coin_balloon":
+		without_matches = _matches_keyword(data_files, "small_balloon")
+		if not without_matches:
+			without_matches = _matches_keyword(data_files, "with_balloon")
 
 	if not with_matches or not without_matches:
 		raise ValueError(
@@ -116,6 +132,12 @@ def _derive_condition_label(stem: str, date_token: str | None, time_token: str |
 	label = re.sub(r"[_\-\.]+", "_", label)
 	label = label.strip("_")
 	return _sanitize_for_filename(label) or "Signal"
+
+
+def _derive_display_label(path: Path) -> str:
+	"""Build a human-readable label from a file name stem."""
+	date_token, time_token = _extract_date_time_tokens(path.stem)
+	return _derive_condition_label(path.stem, date_token, time_token).replace("_", " ")
 
 
 def derive_output_prefix(file_a: Path, file_b: Path) -> str:
@@ -213,13 +235,13 @@ def build_frequency_vector(
 	return np.linspace(start_hz, stop_hz, n_points)
 
 
-def save_static_plot(diff_vector: pd.Series, frequency_hz: np.ndarray, output_png: Path) -> None:
+def save_static_plot(diff_vector: pd.Series, frequency_hz: np.ndarray, output_png: Path, title: str) -> None:
 	"""Save a static PNG line plot of the differential vector."""
 	x_vals_mhz = frequency_hz / 1_000_000.0
 
 	plt.figure(figsize=(10, 5))
 	plt.plot(x_vals_mhz, diff_vector.values, linewidth=0.6)
-	plt.title("Differential S11 Magnitude (Without Balloon − With Balloon)")
+	plt.title(title)
 	plt.xlabel("Frequency (MHz)")
 	plt.ylabel("Difference in S11_Magnitude")
 	plt.grid(True, alpha=0.3)
@@ -228,7 +250,7 @@ def save_static_plot(diff_vector: pd.Series, frequency_hz: np.ndarray, output_pn
 	plt.close()
 
 
-def save_interactive_plot(diff_vector: pd.Series, frequency_hz: np.ndarray, output_html: Path) -> None:
+def save_interactive_plot(diff_vector: pd.Series, frequency_hz: np.ndarray, output_html: Path, title: str) -> None:
 	"""Save an interactive HTML plot where hover displays point values."""
 	x_vals_mhz = frequency_hz / 1_000_000.0
 
@@ -246,7 +268,7 @@ def save_interactive_plot(diff_vector: pd.Series, frequency_hz: np.ndarray, outp
 		]
 	)
 	fig.update_layout(
-		title="Differential S11 Magnitude (Without Balloon − With Balloon)",
+		title=title,
 		xaxis_title="Frequency (MHz)",
 		yaxis_title="Difference in S11_Magnitude",
 		template="plotly_white",
@@ -255,22 +277,25 @@ def save_interactive_plot(diff_vector: pd.Series, frequency_hz: np.ndarray, outp
 
 
 def save_combined_static_plot(
-	vector_with: pd.Series,
-	vector_without: pd.Series,
+	vector_first: pd.Series,
+	vector_second: pd.Series,
 	frequency_hz: np.ndarray,
 	output_png: Path,
+	label_first: str,
+	label_second: str,
+	title: str,
 ) -> None:
-	"""Save a static PNG showing With and Without Balloon on the same axes."""
+	"""Save a static PNG showing both balloon conditions on the same axes."""
 	x_vals_mhz = frequency_hz / 1_000_000.0
-	min_len = min(len(vector_with), len(vector_without))
+	min_len = min(len(vector_first), len(vector_second))
 
 	fig, ax = plt.subplots(figsize=(10, 5))
 
-	ax.plot(x_vals_mhz, vector_without.values[:min_len], linewidth=0.6, label="Without Balloon", color="steelblue")
-	ax.plot(x_vals_mhz, vector_with.values[:min_len], linewidth=0.6, label="With Balloon", color="tomato")
+	ax.plot(x_vals_mhz, vector_second.values[:min_len], linewidth=0.6, label=label_second, color="steelblue")
+	ax.plot(x_vals_mhz, vector_first.values[:min_len], linewidth=0.6, label=label_first, color="tomato")
 	ax.set_ylabel("S11_Magnitude")
 	ax.set_xlabel("Frequency (MHz)")
-	ax.set_title("S11 Magnitude: With vs Without Balloon")
+	ax.set_title(title)
 	ax.legend()
 	ax.grid(True, alpha=0.3)
 
@@ -280,39 +305,42 @@ def save_combined_static_plot(
 
 
 def save_combined_interactive_plot(
-	vector_with: pd.Series,
-	vector_without: pd.Series,
+	vector_first: pd.Series,
+	vector_second: pd.Series,
 	frequency_hz: np.ndarray,
 	output_html: Path,
+	label_first: str,
+	label_second: str,
+	title: str,
 ) -> None:
-	"""Save an interactive HTML plot with With and Without Balloon traces."""
+	"""Save an interactive HTML plot with both balloon conditions as traces."""
 	x_vals_mhz = (frequency_hz / 1_000_000.0).tolist()
-	min_len = min(len(vector_with), len(vector_without))
+	min_len = min(len(vector_first), len(vector_second))
 
 	fig = go.Figure()
 
 	fig.add_trace(go.Scatter(
 		x=x_vals_mhz,
-		y=vector_without.values[:min_len].tolist(),
+		y=vector_second.values[:min_len].tolist(),
 		mode="lines+markers",
-		name="Without Balloon",
+		name=label_second,
 		marker=dict(size=3),
 		line=dict(width=0.6, color="steelblue"),
-		hovertemplate="Frequency (MHz): %{x:.6f}<br>Without Balloon: %{y:.6f}<extra></extra>",
+		hovertemplate=f"Frequency (MHz): %{{x:.6f}}<br>{label_second}: %{{y:.6f}}<extra></extra>",
 	))
 
 	fig.add_trace(go.Scatter(
 		x=x_vals_mhz,
-		y=vector_with.values[:min_len].tolist(),
+		y=vector_first.values[:min_len].tolist(),
 		mode="lines+markers",
-		name="With Balloon",
+		name=label_first,
 		marker=dict(size=3),
 		line=dict(width=0.6, color="tomato"),
-		hovertemplate="Frequency (MHz): %{x:.6f}<br>With Balloon: %{y:.6f}<extra></extra>",
+		hovertemplate=f"Frequency (MHz): %{{x:.6f}}<br>{label_first}: %{{y:.6f}}<extra></extra>",
 	))
 
 	fig.update_layout(
-		title="S11 Magnitude: With vs Without Balloon",
+		title=title,
 		xaxis_title="Frequency (MHz)",
 		yaxis_title="S11_Magnitude",
 		template="plotly_white",
@@ -354,13 +382,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
 	)
 	parser.add_argument(
 		"--with-keyword",
-		default="with_balloon",
-		help="Keyword used to identify the 'with condition' file in auto-discovery mode",
+		default="gel_balloon",
+		help="Keyword used to identify the gel balloon file in auto-discovery mode",
 	)
 	parser.add_argument(
 		"--without-keyword",
-		default="without_balloon",
-		help="Keyword used to identify the 'without condition' file in auto-discovery mode",
+		default="coin_balloon",
+		help="Keyword used to identify the coin balloon file in auto-discovery mode",
 	)
 	parser.add_argument(
 		"--column",
@@ -413,6 +441,11 @@ def main() -> None:
 		print(f"Auto-selected file A: {file_a.resolve()}")
 		print(f"Auto-selected file B: {file_b.resolve()}")
 
+	label_a = _derive_display_label(file_a)
+	label_b = _derive_display_label(file_b)
+	differential_title = f"Differential S11 Magnitude ({label_b} − {label_a})"
+	combined_title = f"S11 Magnitude: {label_a} vs {label_b}"
+
 	vector_a, freq_a = read_s11_vector(file_a, args.column)
 	vector_b, freq_b = read_s11_vector(file_b, args.column)
 	diff_vector = compute_difference(vector_b, vector_a)
@@ -433,14 +466,15 @@ def main() -> None:
 
 	output_png = args.output_dir / f"{output_prefix}.png"
 	output_html = args.output_dir / f"{output_prefix}.html"
+	combined_output_prefix = _sanitize_for_filename(output_prefix.replace("TDR_Diff", "TDR_Comp", 1))
 
-	save_static_plot(diff_vector, frequency_hz, output_png)
-	save_interactive_plot(diff_vector, frequency_hz, output_html)
+	save_static_plot(diff_vector, frequency_hz, output_png, differential_title)
+	save_interactive_plot(diff_vector, frequency_hz, output_html, differential_title)
 
-	combined_png = args.output_dir / f"{output_prefix}_combined.png"
-	combined_html = args.output_dir / f"{output_prefix}_combined.html"
-	save_combined_static_plot(vector_a, vector_b, frequency_hz, combined_png)
-	save_combined_interactive_plot(vector_a, vector_b, frequency_hz, combined_html)
+	combined_png = args.output_dir / f"{combined_output_prefix}.png"
+	combined_html = args.output_dir / f"{combined_output_prefix}.html"
+	save_combined_static_plot(vector_a, vector_b, frequency_hz, combined_png, label_a, label_b, combined_title)
+	save_combined_interactive_plot(vector_a, vector_b, frequency_hz, combined_html, label_a, label_b, combined_title)
 
 	print(f"Output prefix: {output_prefix}")
 	print(f"Saved static plot: {output_png.resolve()}")
